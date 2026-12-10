@@ -13,6 +13,7 @@
 | 第三方依赖 | 无（仅 `node:http` / `node:net` / `node:tls` / `node:crypto` 等内置模块） |
 | Chrome / Edge | **完全不启动、不修改、不复用其端口** |
 | 自动化测试 | 10 项全部通过（真实 Firefox，headless） |
+| 有界面模式实测 | 15/15（导航、DOM、点击输入、控制台、异常、截图、网络拦截、FrameTree） |
 | 真实 CDP 客户端 | `chrome-remote-interface 0.33.3`（Trae 自带）7/7 通过 |
 
 ## 快速开始
@@ -24,7 +25,8 @@ cd c:\Benson\QwenWork\firefox-ide-bridge
 node src/cli.mjs doctor
 
 # 2) 启动桥（默认 CDP 端口 9333，Firefox 使用随机空闲端口）
-node src/cli.mjs --headless
+node src/cli.mjs                 # 有界面：打开可见的 Firefox 窗口
+# node src/cli.mjs --headless    # 无界面：适合 CI / 无桌面环境
 
 # 3) 任何 CDP 客户端连接
 #    http://127.0.0.1:9333/json/version
@@ -92,15 +94,70 @@ IDE / 自动化工具 ──CDP──> firefox-ide-bridge ──WebDriver BiDi�
 
 因此本项目对断点采取“显式降级”：可用的替代手段是 `Runtime.consoleAPICalled`、`Runtime.exceptionThrown`、`Page.addScriptToEvaluateOnNewDocument` 和 `Runtime.evaluate`。详见 [docs/CONFIGURATION.md](docs/CONFIGURATION.md)。
 
-## 两种启动模式
+## 启动模式
+
+### 有界面模式（默认）
 
 ```powershell
-# 模式 1：由桥启动 Firefox（临时 profile，退出自动清理）
-node src/cli.mjs --headless --cdp-port 9333
+node src/cli.mjs --cdp-port 9333
+# 等价写法
+node src/cli.mjs --headed --cdp-port 9333
+# 启动时直接打开指定页面
+node src/cli.mjs --headed --cdp-port 9333 --start-url https://example.com
+```
 
-# 模式 2：附加到已启动的 Firefox（需自己加 --remote-debugging-port，且尚无活动 BiDi 会话）
+会打开一个可见的 Firefox 窗口。它使用 `-no-remote` 和独立临时 profile，不会接管你日常使用的 Firefox，也不会读写其用户数据。
+
+- 窗口中的页面就是 CDP 客户端正在控制的页面：可以手动点击、输入、登录，客户端也能同时导航、求值、截图。
+- 临时 profile 不含日常书签、扩展、Cookie 与登录状态，退出后默认删除；`--keep-profile` 可保留临时目录。
+- 需要在多次启动间保留登录态时，用 `--profile <dir>` 指定固定目录，并确保日常 Firefox 没有同时使用该目录（profile 会被锁）。
+- 建议用 `Ctrl+C` 或 CDP 的 `Browser.close` 停止，让桥关闭 Firefox 并清理临时 profile。手动关闭最后一个窗口会使对应页面目标消失，可能中断当前自动化。
+- 有界面模式需要交互式桌面会话；在服务、计划任务等无桌面环境请用 `--headless`。
+
+### 无界面模式
+
+```powershell
+node src/cli.mjs --headless --cdp-port 9333
+```
+
+不显示窗口，适合 CI、批处理与远程服务器；导航、脚本、截图、网络拦截等能力与有界面模式一致（本仓库 10 项自动化测试即在此模式下运行）。
+
+### 附加到已运行的 Firefox
+
+```powershell
+# 目标 Firefox 需以 --remote-debugging-port 启动，且尚无活动 BiDi 会话
 node src/cli.mjs --attach --bidi-port 9224 --cdp-port 9333
 ```
+
+桥只连接、不启动也不关闭目标 Firefox；退出后浏览器保持运行。
+
+### 模式对比
+
+| 模式 | 窗口 | 典型场景 | 退出行为 |
+| --- | --- | --- | --- |
+| 有界面（默认） | 可见 | 手动登录、观察执行、演示 | 关闭 Firefox，删除临时 profile |
+| `--headless` | 无 | CI、批量任务、无桌面环境 | 关闭 Firefox，删除临时 profile |
+| `--attach` | 由目标实例决定 | 复用已开的 Firefox | 断开连接，保留 Firefox |
+
+## 已知限制
+
+除断点外，以下边界也会影响控制逻辑的预期，使用前请确认：
+
+| 限制 | 表现 | 建议 |
+| --- | --- | --- |
+| JavaScript 断点 | `Debugger.setBreakpointByUrl` 等返回 `-32601`；BiDi 1.0 无暂停原语，传统 RDP 已被 Firefox 移除 | 用控制台/异常事件、预加载脚本和 `Runtime.evaluate` 替代 |
+| 响应体读取 | `Network.getResponseBody`、`Fetch.getResponseBody` 不可用 | 在页面内 `fetch` 后用 `Runtime.evaluate` 取回，或在拦截时直接改写响应 |
+| 独立执行环境 | `Page.createIsolatedWorld` 为近似实现，返回主世界 realm | 不要把隔离世界当作安全边界；需要隔离时用 iframe 或预加载脚本自行封装 |
+| 盒模型精度 | `DOM.getBoxModel` 为边框盒近似 | 精确坐标用 `getBoundingClientRect` |
+| 单 BiDi 会话 | 同一 Firefox 同时只允许一个 BiDi 连接；附加时已有会话会报 `Maximum number of active sessions` | 先关闭旧桥/其他调试器，或让桥启动独立实例 |
+| 临时 profile 隔离 | 看不到日常书签、扩展与登录态，退出即丢弃 | 需要持久化时用 `--profile`，且不要与日常实例共用目录 |
+| 手动关闭窗口 | 页面目标消失，正在执行的命令可能失败 | 用 `Ctrl+C` 或 `Browser.close` 收尾 |
+| Trae Browser Use 面板 | 已安装的 Trae 版本只提供 Chrome/Edge 选项，没有 Firefox 开关 | 面板不会切换浏览器；把任务或 CDP 客户端指向 `http://127.0.0.1:9333` |
+| CDP 覆盖范围 | 未在能力表中列出的域/命令会返回明确错误（通常 `-32601`） | 先查「支持的 CDP 能力」，确认映射后再接入 |
+| 网络仅回环 | 默认监听 `127.0.0.1`，BiDi 端点没有认证 | 不要直接暴露公网；远程访问用 SSH 隧道 |
+| 拦截后未放行 | 被暂停的请求会一直挂起，页面表现为一直加载 | 确保每个 `Fetch.requestPaused` 都有 continue/fulfill/fail |
+
+其中断点是协议层硬边界，不是配置问题；其余限制均已在 [docs/CONFIGURATION.md](docs/CONFIGURATION.md) 的排障章节展开。
 
 ## 目录结构
 
@@ -155,4 +212,4 @@ npm run verify:cri  # 可选：用本机已有的 chrome-remote-interface 再验
 ## 进一步阅读
 
 - [Firefox 前置配置、IDE 启用开关与排障](docs/CONFIGURATION.md)
-- [Trae / VS Code 任务示例](docs/CONFIGURATION.md#ide-端的启用开关)
+- [Trae / VS Code 任务示例](docs/CONFIGURATION.md#4-ide-端的启用开关)
