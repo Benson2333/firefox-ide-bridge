@@ -1,0 +1,24 @@
+{
+  "name": "firefox-ide-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Drive Firefox from CDP-based IDE/browser tooling through WebDriver BiDi. Zero third-party dependencies.",
+  "bin": {
+    "firefox-ide-bridge": "./src/cli.mjs"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node src/cli.mjs",
+    "doctor": "node src/cli.mjs doctor",
+    "verify:cri": "node scripts/verify-cri.mjs",
+    "test": "node --test --test-concurrency=1 tests/bridge.test.mjs tests/attach.test.mjs"
+  },
+  "files": [
+    "src",
+    "docs",
+    "README.md"
+  ]
+}
